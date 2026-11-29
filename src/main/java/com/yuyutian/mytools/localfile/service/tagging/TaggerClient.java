@@ -39,6 +39,9 @@ public class TaggerClient {
     @Value("${tagging.service.model:huihui_ai/qwen3-vl-abliterated:8b}")
     private String taggingModel;
 
+    /** 单张原图约 7k–11k tokens，4096 上下文会被 Ollama 直接拒绝；视觉请求统一使用 16k。 */
+    private static final int VISION_NUM_CTX = 16384;
+
     /**
      * 图片/视频/音频文件打标签请求。
      */
@@ -269,7 +272,7 @@ public class TaggerClient {
         request.put("think", false);
         request.put("format", "json");
         request.put("messages", List.of(message));
-        request.put("options", Map.of("temperature", 0.0, "num_predict", 120, "num_ctx", 4096));
+        request.put("options", Map.of("temperature", 0.0, "num_predict", 120, "num_ctx", VISION_NUM_CTX));
         try {
             Map<String, Object> response = restTemplate.postForObject(taggingServiceUrl + "/api/chat", request, Map.class);
             if (response == null || !(response.get("message") instanceof Map<?, ?> responseMessage)) {
@@ -298,7 +301,7 @@ public class TaggerClient {
         request.put("think", false);
         request.put("format", "json");
         request.put("messages", List.of(message));
-        request.put("options", Map.of("temperature", 0.1, "num_predict", 300, "num_ctx", 4096));
+        request.put("options", Map.of("temperature", 0.1, "num_predict", 300, "num_ctx", VISION_NUM_CTX));
 
         try {
             Map<String, Object> response = restTemplate.postForObject(
