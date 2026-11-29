@@ -81,8 +81,15 @@ server:
 # 打标签服务配置
 tagging:
   service:
-    url: http://127.0.0.1:11434
-    model: ${TAGGING_SERVICE_MODEL:huihui_ai/qwen3-vl-abliterated:8b}
+    url: ${TAGGING_SERVICE_URL:http://127.0.0.1:11434}
+    model: ${TAGGING_SERVICE_MODEL:abliterant/qwen3.5-rana:9b}
+    num-ctx: ${TAGGING_SERVICE_NUM_CTX:16384}
+    num-predict: ${TAGGING_SERVICE_NUM_PREDICT:300}
+    image-max-side: ${TAGGING_SERVICE_IMAGE_MAX_SIDE:1280}
+  job:
+    fixed-delay-ms: ${TAGGING_JOB_FIXED_DELAY_MS:60000}
+    initial-delay-ms: ${TAGGING_JOB_INITIAL_DELAY_MS:10000}
+    batch-size: ${TAGGING_JOB_BATCH_SIZE:10}
 
 migration:
   messaging:

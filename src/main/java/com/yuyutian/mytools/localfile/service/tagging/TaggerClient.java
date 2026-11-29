@@ -12,11 +12,16 @@ import java.util.Base64;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.*;
 import java.nio.file.Path;
+import javax.imageio.ImageIO;
 
 /**
  * 打标签服务客户端。
@@ -33,14 +38,23 @@ public class TaggerClient {
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    @Value("${tagging.service.url:http://192.168.1.9:8024}")
+    @Value("${tagging.service.url:http://127.0.0.1:11434}")
     private String taggingServiceUrl;
 
-    @Value("${tagging.service.model:huihui_ai/qwen3-vl-abliterated:8b}")
+    @Value("${tagging.service.model:abliterant/qwen3.5-rana:9b}")
     private String taggingModel;
 
-    /** 单张原图约 7k–11k tokens，4096 上下文会被 Ollama 直接拒绝；视觉请求统一使用 16k。 */
-    private static final int VISION_NUM_CTX = 16384;
+    /** 视觉请求上下文；原图约 7k–11k tokens，默认 16384 可容纳输入与输出。 */
+    @Value("${tagging.service.num-ctx:16384}")
+    private int numCtx;
+
+    /** 视觉请求输出上限，结构化结果通常远小于该值。 */
+    @Value("${tagging.service.num-predict:300}")
+    private int numPredict;
+
+    /** 送入模型前图片的长边上限，控制延迟和显存。 */
+    @Value("${tagging.service.image-max-side:1280}")
+    private int imageMaxSide;
 
     /**
      * 图片/视频/音频文件打标签请求。
@@ -66,7 +80,7 @@ public class TaggerClient {
      */
     public AdultResult classifyAdult(File file, String mimeType) {
         try {
-            String base64 = Base64.getEncoder().encodeToString(Files.readAllBytes(file.toPath()));
+            String base64 = encodeForModel(file, null, mimeType);
             return callAdultModel(file.getName(), mimeType, "", base64);
         } catch (IOException ex) {
             throw new TaggerException(ErrorCode.FILE_005, ex);
@@ -95,14 +109,11 @@ public class TaggerClient {
      * @return 标签列表
      */
     public List<TagResult> tagMediaFile(File file, String thumbnailPath, String mimeType) {
-        String fileToEncode = thumbnailPath != null && new File(thumbnailPath).isFile()
-                ? thumbnailPath
-                : file.getAbsolutePath();
         String base64Data;
         try {
-            base64Data = Base64.getEncoder().encodeToString(Files.readAllBytes(new File(fileToEncode).toPath()));
+            base64Data = encodeForModel(file, thumbnailPath, mimeType);
         } catch (IOException e) {
-            log.error("读取文件失败: {}", fileToEncode, e);
+            log.error("读取文件失败: {}", file.getAbsolutePath(), e);
             throw new TaggerException(ErrorCode.FILE_005, e);
         }
 
@@ -147,6 +158,63 @@ public class TaggerClient {
             log.warn("打标签服务不可用: {}", taggingServiceUrl);
             return false;
         }
+    }
+
+    /**
+     * 将视觉输入缩放到长边上限后编码为 Base64。
+     * 优先使用缩略图；视频/音频缺少缩略图时拒绝整文件编码。
+     *
+     * @param file 原始文件
+     * @param thumbnailPath 缩略图路径，可为空
+     * @param mimeType MIME类型
+     * @return Base64 编码的图片数据
+     * @throws IOException 读取或编码失败
+     */
+    private String encodeForModel(File file, String thumbnailPath, String mimeType) throws IOException {
+        Path path = thumbnailPath != null && !thumbnailPath.isBlank()
+                && Files.isRegularFile(Path.of(thumbnailPath))
+                ? Path.of(thumbnailPath)
+                : file.toPath();
+        boolean thumbnail = !path.equals(file.toPath());
+        BufferedImage image;
+        try {
+            image = ImageIO.read(path.toFile());
+        } catch (IOException ex) {
+            image = null;
+        }
+        if (image == null) {
+            if (!thumbnail && !isImageMime(mimeType)) {
+                // 视频/音频不能整文件编码，必须依赖既有缩略图。
+                log.warn("视觉输入缺少可用缩略图，跳过整文件编码: {} ({})", file.getName(), mimeType);
+                throw new TaggerException(ErrorCode.FILE_002);
+            }
+            // ImageIO 不支持的图片格式（如 WebP/HEIC）或异常缩略图保留原始字节。
+            return Base64.getEncoder().encodeToString(Files.readAllBytes(path));
+        }
+        int maxSide = Math.max(1, imageMaxSide);
+        double scale = Math.min(1.0, (double) maxSide / Math.max(image.getWidth(), image.getHeight()));
+        BufferedImage output = image;
+        if (scale < 1.0) {
+            int width = Math.max(1, (int) Math.round(image.getWidth() * scale));
+            int height = Math.max(1, (int) Math.round(image.getHeight() * scale));
+            output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = output.createGraphics();
+            try {
+                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                graphics.drawImage(image, 0, 0, width, height, null);
+            } finally {
+                graphics.dispose();
+            }
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        ImageIO.write(output, "jpg", buffer);
+        return Base64.getEncoder().encodeToString(buffer.toByteArray());
+    }
+
+    /** 只按 MIME 判断是否图片，用于决定能否把原文件直接交给模型。 */
+    private boolean isImageMime(String mimeType) {
+        return mimeType != null && mimeType.toLowerCase(Locale.ROOT).startsWith("image/");
     }
 
     /**
@@ -272,7 +340,7 @@ public class TaggerClient {
         request.put("think", false);
         request.put("format", "json");
         request.put("messages", List.of(message));
-        request.put("options", Map.of("temperature", 0.0, "num_predict", 120, "num_ctx", VISION_NUM_CTX));
+        request.put("options", Map.of("temperature", 0.0, "num_predict", numPredict, "num_ctx", numCtx));
         try {
             Map<String, Object> response = restTemplate.postForObject(taggingServiceUrl + "/api/chat", request, Map.class);
             if (response == null || !(response.get("message") instanceof Map<?, ?> responseMessage)) {
@@ -301,7 +369,7 @@ public class TaggerClient {
         request.put("think", false);
         request.put("format", "json");
         request.put("messages", List.of(message));
-        request.put("options", Map.of("temperature", 0.1, "num_predict", 300, "num_ctx", VISION_NUM_CTX));
+        request.put("options", Map.of("temperature", 0.1, "num_predict", numPredict, "num_ctx", numCtx));
 
         try {
             Map<String, Object> response = restTemplate.postForObject(
