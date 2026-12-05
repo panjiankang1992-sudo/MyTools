@@ -25,6 +25,10 @@ public class TaggingJob {
     @Value("${tagging.job.batch-size:10}")
     private int batchSize;
 
+    /** 单次调度最多消费的批次数，避免积压清空时长期占用调度线程。 */
+    @Value("${tagging.job.max-batches-per-run:10}")
+    private int maxBatchesPerRun;
+
     /**
      * 每小时执行一次打标签任务。
      * 从未打标签的文件队列中获取文件进行处理。
@@ -35,17 +39,23 @@ public class TaggingJob {
         log.info("开始执行定时打标签任务");
         try {
             int totalSuccessCount = 0;
-            int successCount;
-            do {
+            int maxBatches = Math.max(1, maxBatchesPerRun);
+            for (int batch = 0; batch < maxBatches; batch++) {
                 // 分批循环消费，避免一次查询加载全部文件。
-                successCount = taggerService.processUntaggedFiles(batchSize);
+                int successCount = taggerService.processUntaggedFiles(batchSize);
                 totalSuccessCount += successCount;
-            } while (successCount == batchSize);
-            // 成人内容判断使用独立模型请求和独立状态，并持续消费本轮全部待识别资源。
-            int adultSuccessCount;
-            do {
+                if (successCount < batchSize) {
+                    break;
+                }
+            }
+            // 成人内容判断使用独立模型请求和独立状态，并按同样的批次上限消费。
+            int adultSuccessCount = 0;
+            for (int batch = 0; batch < maxBatches; batch++) {
                 adultSuccessCount = taggerService.processAdultClassifications(batchSize);
-            } while (adultSuccessCount == batchSize);
+                if (adultSuccessCount < batchSize) {
+                    break;
+                }
+            }
             log.info("定时打标签任务完成，成功处理: {} 个文件", totalSuccessCount);
         } catch (Exception e) {
             log.error("定时打标签任务执行失败", e);

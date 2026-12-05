@@ -134,6 +134,7 @@ tagging:
     fixed-delay-ms: ${TAGGING_JOB_FIXED_DELAY_MS:60000}
     initial-delay-ms: ${TAGGING_JOB_INITIAL_DELAY_MS:10000}
     batch-size: ${TAGGING_JOB_BATCH_SIZE:10}
+    max-batches-per-run: ${TAGGING_JOB_MAX_BATCHES_PER_RUN:10}
 
 migration:
   gateway:

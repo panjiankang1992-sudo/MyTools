@@ -191,25 +191,48 @@ public class TaggerClient {
             // ImageIO 不支持的图片格式（如 WebP/HEIC）或异常缩略图保留原始字节。
             return Base64.getEncoder().encodeToString(Files.readAllBytes(path));
         }
+        byte[] encoded = encodeJpeg(image);
+        if (encoded.length == 0) {
+            // JPEG 编码不可用时退回原始字节，避免把空图像交给模型。
+            log.warn("图像无法编码为 JPEG，保留原始字节: {} ({})", file.getName(), mimeType);
+            return Base64.getEncoder().encodeToString(Files.readAllBytes(path));
+        }
+        return Base64.getEncoder().encodeToString(encoded);
+    }
+
+    /**
+     * 将图像绘制到不透明 RGB 画布后编码为 JPEG。
+     * 带透明通道、调色板或灰度模型的图像无法直接由 JPEG 编码器写出，
+     * 因此无论是否缩放都必须重建画布，否则会得到 0 字节结果。
+     *
+     * @param image 原始图像
+     * @return JPEG 字节；编码器不可用时返回空数组
+     */
+    private byte[] encodeJpeg(BufferedImage image) {
         int maxSide = Math.max(1, imageMaxSide);
         double scale = Math.min(1.0, (double) maxSide / Math.max(image.getWidth(), image.getHeight()));
-        BufferedImage output = image;
-        if (scale < 1.0) {
-            int width = Math.max(1, (int) Math.round(image.getWidth() * scale));
-            int height = Math.max(1, (int) Math.round(image.getHeight() * scale));
-            output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
-            Graphics2D graphics = output.createGraphics();
-            try {
-                graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
-                        RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-                graphics.drawImage(image, 0, 0, width, height, null);
-            } finally {
-                graphics.dispose();
-            }
+        int width = Math.max(1, (int) Math.round(image.getWidth() * scale));
+        int height = Math.max(1, (int) Math.round(image.getHeight() * scale));
+        // 统一转换色彩模型，透明区域以黑色背景填充。
+        BufferedImage output = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        Graphics2D graphics = output.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                    RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            graphics.drawImage(image, 0, 0, width, height, null);
+        } finally {
+            graphics.dispose();
         }
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-        ImageIO.write(output, "jpg", buffer);
-        return Base64.getEncoder().encodeToString(buffer.toByteArray());
+        try {
+            if (!ImageIO.write(output, "jpg", buffer)) {
+                return new byte[0];
+            }
+        } catch (IOException ex) {
+            log.warn("JPEG 编码失败: {}", ex.getMessage());
+            return new byte[0];
+        }
+        return buffer.toByteArray();
     }
 
     /** 只按 MIME 判断是否图片，用于决定能否把原文件直接交给模型。 */

@@ -46,14 +46,26 @@ public interface LocalFileMapper {
             "ORDER BY update_time ASC, id ASC LIMIT #{limit}")
     List<LocalFile> selectUntaggedFiles(@Param("limit") int limit);
 
-    /** 查询等待成人内容识别的资源。 */
+    /**
+     * 查询等待成人内容识别的资源。
+     * 识别只接受可用缩略图，或大小在限制内的图片原文件；
+     * 其余资源留待缩略图生成任务补齐后再入队，避免每轮空转重试。
+     */
     @Select("SELECT * FROM local_file WHERE deleted = 0 AND adult_status IN (0, 2) " +
+            "AND (mime_type IS NULL " +
+            "OR (mime_type LIKE 'image/%' AND ((thumbnail_path IS NOT NULL AND thumbnail_path <> '') " +
+            "OR (file_size IS NOT NULL AND file_size <= 5242880))) " +
+            "OR (mime_type LIKE 'video/%' AND thumbnail_path IS NOT NULL AND thumbnail_path <> '') " +
+            "OR (mime_type NOT LIKE 'image/%' AND mime_type NOT LIKE 'video/%')) " +
             "ORDER BY adult_status ASC, update_time ASC, id ASC LIMIT #{limit}")
     List<LocalFile> selectAdultClassificationCandidates(@Param("limit") int limit);
 
-    /** 保存成人内容识别结果。 */
+    /**
+     * 保存成人内容识别结果。
+     * 同时刷新更新时间，使失败记录排到队尾，避免同一批不可识别资源长期占住识别队列。
+     */
     @Update("UPDATE local_file SET adult_status = #{status}, adult_content = #{adultContent}, " +
-            "adult_confidence = #{confidence} WHERE id = #{id}")
+            "adult_confidence = #{confidence}, update_time = CURRENT_TIMESTAMP WHERE id = #{id}")
     void updateAdultClassification(@Param("id") Long id, @Param("status") int status,
                                    @Param("adultContent") Boolean adultContent,
                                    @Param("confidence") Double confidence);
